@@ -56,8 +56,8 @@ def main():
             steer, accel, brake, gear = model.predict(X)[0]
 
             # Avoid complete stops (which aren't recoverable)
-            if client.S.d.get("speedX", 0.0) < 50:
-                accel = float(np.clip(accel, 0.2, 1.0))
+            if client.S.d.get("speedX", 0.0) < 70.0:
+                accel = 1.0
             else:
                 accel = float(np.clip(accel, 0.0, 1.0))
 
