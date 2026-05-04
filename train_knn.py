@@ -21,7 +21,7 @@ def load_all_sessions(sessions_dir="sessions"):
     return pd.concat(frames, ignore_index=True)
 
 
-def train(k=5, sessions_dir="sessions", output_model=MODEL_PATH):
+def train(k=7, sessions_dir="sessions", output_model=MODEL_PATH):
     df = load_all_sessions(sessions_dir)
 
     print(f"Total rows before filtering: {len(df)}")
