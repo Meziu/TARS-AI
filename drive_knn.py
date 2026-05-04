@@ -45,17 +45,17 @@ def main():
         # --- Drive loop ---
         while True:
             client.get_servers_input()
+            S = client.S.d
 
             if client.so is None:
-                print("Session ended.")
+                print(f"Session ended. Final time: {S.get('curLapTime')}")
                 break
 
-            S = client.S.d
             X = build_feature(S)
 
             steer, accel, brake, gear = model.predict(X)[0]
 
-            # Avoid complete stops (which aren't recoverable)
+            # Avoid complete stops (which are not recoverable)
             if client.S.d.get("speedX", 0.0) < 80.0:
                 accel = 1.0
                 brake = 0.0
