@@ -1,9 +1,11 @@
 import os
+import shutil
 import time
 from datetime import datetime
 
 import snakeoil3_jm2 as snakeoil3
 from pynput.keyboard import Key, Listener
+from train_data import SECTORS, is_in_selection, parse_selection, print_sectors
 
 
 class ArcadeController:
@@ -119,9 +121,44 @@ class ArcadeController:
         self.state["brake"] = max(0.0, min(1.0, self.state["brake"]))
 
 
-# ==========================================================
-# MAIN
-# ==========================================================
+def filter_csv_by_sectors(csv_path: str, session_dir: str) -> None:
+    print_sectors()
+    print("Filtra i dati registrati per settore.")
+    print("  Es: 1        → solo settore 1")
+    print("      2-5      → da 2 a 5")
+    print("      1,3,7-9  → combinazione")
+    print("      *        → tutti")
+    print("      n / 0    → scarta sessione")
+
+    raw = input("Selezione settori: ").strip().lower()
+
+    if raw in ("n", "0"):
+        shutil.rmtree(session_dir)
+        print(f"  ✗ Sessione eliminata: {session_dir}\n")
+        return
+
+    sel = parse_selection(raw)
+    print_sectors(sel) if len(sel) else print("  — Nessun settore, CSV azzerato.\n")
+
+    with open(csv_path, "r") as f:
+        lines = f.readlines()
+
+    header = lines[0]
+    cols = header.strip().split(",")
+    dist_idx = cols.index("distFromStart")
+
+    kept = [
+        line
+        for line in lines[1:]
+        if len(sel) and is_in_selection(float(line.split(",")[dist_idx]), sel)
+    ]
+
+    with open(csv_path, "w") as f:
+        f.writelines([header] + kept)
+
+    print(f"  ✓ CSV filtrato: {len(kept)}/{len(lines) - 1} righe mantenute.\n")
+
+
 def main():
     print("Arcade controller ready — Arrows = drive | W/S = gears")
 
@@ -160,12 +197,18 @@ def run_session(controller):
             + ",".join(f"focus_{i}" for i in range(5))
             + "\n"
         )
+
+        sector = -1
         while True:
             client.get_servers_input()
 
             if client.so is None:
                 print("Session ended — flushing buffers.")
                 csv_file.writelines(csv_buffer)
+                csv_file.flush()
+
+                print(f"\nSessione salvata in: {csv_path}")
+                filter_csv_by_sectors(csv_path, session_dir)
                 return
 
             S = client.S.d
@@ -183,11 +226,19 @@ def run_session(controller):
 
             t = time.time() - start_time
 
-            if step % 20 == 0:
-                print(
-                    f"{step:05d} | steer={a['steer']:+.2f} accel={a['accel']:.2f} "
-                    f"brake={a['brake']:.2f} gear={a['gear']} spd={S.get('speedX', 0):.1f}"
-                )
+            # if step % 20 == 0:
+            #    print(
+            #        f"{step:05d} | steer={a['steer']:+.2f} accel={a['accel']:.2f} "
+            #        f"brake={a['brake']:.2f} gear={a['gear']} spd={S.get('speedX', 0):.1f}"
+            #    )
+
+            # al superamento di un settore
+            if S.get("distFromStart", 0.0) > 0 and S.get("distFromStart", 0.0) < 100:
+                sector = 0
+            if S.get("distFromStart", 0.0) > SECTORS[sector][1]:
+                if sector != -1:
+                    print(f"{SECTORS[sector][2]} in: {t}")
+                sector += 1
 
             track = S.get("track", [0] * 19)
             focus = S.get("focus", [0] * 5)
@@ -195,7 +246,6 @@ def run_session(controller):
             # Pad in case server sends fewer values
             track = list(track) + [0] * (19 - len(track))
             focus = list(focus) + [0] * (5 - len(focus))
-
             wheel_spin = list(S.get("wheelSpinVel", [])) + [0] * 4
 
             csv_buffer.append(
