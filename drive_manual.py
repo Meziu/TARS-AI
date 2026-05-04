@@ -188,6 +188,8 @@ def run_session(controller):
     csv_buffer = []
     step = 0
 
+    prev_sector_time = 0.0
+
     with open(csv_path, "w") as csv_file:
         csv_file.write(
             "time,steer,accel,brake,gear,speedX,speedY,speedZ,frontLeftSpin,frontRightSpin,rearLeftSpin,rearRightSpin,trackPos,distFromStart,angle,rpm,damage,"
@@ -231,10 +233,13 @@ def run_session(controller):
 
             # al superamento di un settore
             if S.get("distFromStart", 0.0) > 0 and S.get("distFromStart", 0.0) < 100:
+                prev_sector_time = 0.0
                 sector = 0
             if S.get("distFromStart", 0.0) > SECTORS[sector][1]:
-                if sector != -1:
-                    print(f"{SECTORS[sector][2]} in: {S.get('curLapTime')}")
+                print(
+                    f"{SECTORS[sector][2]} in: {S.get('curLapTime', 0.0) - prev_sector_time:.3f}"
+                )
+                prev_sector_time = S.get("curLapTime", 0.0)
                 sector += 1
 
             track = S.get("track", [0] * 19)
