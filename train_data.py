@@ -5,11 +5,23 @@ MODEL_PATH = "knn_driver.pkl"
 N_TRACK = 19
 N_FOCUS = 5
 
-TRACK_COLS = [f"track_{i}" for i in range(19)]
-FOCUS_COLS = [f"focus_{i}" for i in range(5)]
-SCALAR_COLS = ["speedX", "trackPos", "distFromStart", "angle"]
+TRACK_COLS = [f"track_{i}" for i in range(N_TRACK)]
+FOCUS_COLS = [f"focus_{i}" for i in range(N_FOCUS)]
+SCALAR_COLS = [
+    "speedX",
+    "speedY",
+    # "speedZ",
+    "rpm",
+    # "frontLeftSpin",
+    # "frontRightSpin",
+    # "rearLeftSpin",
+    # "rearRightSpin",
+    "trackPos",
+    "distFromStart",
+    "angle",
+]
 
-FEATURE_COLS = SCALAR_COLS + TRACK_COLS
+FEATURE_COLS = SCALAR_COLS + TRACK_COLS + FOCUS_COLS
 TARGET_COLS = ["steer", "accel", "brake", "gear"]
 
 # ──────────────────────────────────────────────
@@ -114,3 +126,9 @@ def is_in_selection(value_m: float, ids: np.ndarray) -> bool:
             (value_m >= sectors["start_m"][mask]) & (value_m < sectors["end_m"][mask])
         )
     )
+
+
+def is_in_turn(value_m: float) -> bool:
+    ids = np.array([2, 4, 6, 8, 10, 12, 14, 16, 18])
+
+    return is_in_selection(value_m, ids)

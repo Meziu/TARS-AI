@@ -3,9 +3,13 @@ import shutil
 import time
 from datetime import datetime
 
+import numpy as np
 import snakeoil3_jm2 as snakeoil3
+from coords_to_img import draw_trajectory
 from pynput.keyboard import Key, Listener
 from train_data import SECTORS, is_in_selection, parse_selection, print_sectors
+
+centerline = np.load("centerline.npy")
 
 
 class ArcadeController:
@@ -185,6 +189,7 @@ def run_session(controller):
 
     csv_path = os.path.join(session_dir, "manual_log.csv")
 
+    telemetry = []
     csv_buffer = []
     step = 0
 
@@ -212,6 +217,11 @@ def run_session(controller):
 
                 print(f"\nSession saved in: {csv_path}")
                 filter_csv_by_sectors(csv_path, session_dir)
+                draw_trajectory(
+                    telemetry,
+                    "corkscrew_map.png",
+                    raw_points=centerline,
+                )
                 return
 
             a = controller.state
@@ -260,6 +270,14 @@ def run_session(controller):
                 + ","
                 + ",".join(str(x) for x in focus)
                 + "\n"
+            )
+
+            telemetry.append(
+                (
+                    S.get("distFromStart", 0.0),
+                    S.get("trackPos", 0.0),
+                    S.get("speedX", 0.0),
+                )
             )
 
             if step % 100 == 0 and step > 0:
