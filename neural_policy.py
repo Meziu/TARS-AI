@@ -17,15 +17,23 @@ N_IN = len(FEATURE_COLS)
 N_CONTINUOUS = 3  # steer, accel, brake
 N_GEAR_CLASSES = 7  # gears 0-6  (0 = neutral / reverse)
 
-# Data-filtering thresholds — edit here, not buried in code
-MIN_SPEED_X = -0.1
-MAX_DAMAGE = 1000  # tightened from 30 → exclude badly damaged states
+# Track embedding constants
+TRACK_LENGTH_M = 3610  # Corkscrew lap length in metres
+SECTOR_SIZE_M = 5.0  # one embedding vector per 5 m
+NUM_SECTORS = int(TRACK_LENGTH_M / SECTOR_SIZE_M) + 1  # 723
+EMBED_DIM = 32
 
-# Per-head loss weights  (tune these first if behaviour is wrong)
-W_STEER = 1.0  # steer matters most for staying on track
+# Data-filtering thresholds
+MIN_SPEED_X = -0.1
+MAX_DAMAGE = 1000
+
+# Per-head loss weights
+W_STEER = 1.0
 W_ACCEL = 1.0
-W_BRAKE = 1.0  # upweighted to compensate for class imbalance
-W_GEAR = 1.0  # auxiliary; gear mistakes are low-cost
+W_BRAKE = 1.0
+W_GEAR = 1.0
+
+TURN_SESSIONS_RATIO = 0.0
 
 
 # ---------------------------------------------------------------------------
@@ -33,50 +41,60 @@ W_GEAR = 1.0  # auxiliary; gear mistakes are low-cost
 # ---------------------------------------------------------------------------
 class ActorMLP(nn.Module):
     """
-    Behavioural-cloning actor for TORCS.
+    Behavioural-cloning actor for TORCS — Corkscrew specialist.
+
+    Inputs
+    ------
+    x          : (B, N_IN)   scaled telemetry features (distFromStart removed)
+    sector_id  : (B,)        int64 — floor(distFromStart / SECTOR_SIZE_M)
 
     Outputs
     -------
-    steer : Tanh   → [-1, 1]
-    accel : Sigmoid → [0, 1]
-    brake : Sigmoid → [0, 1]
-    gear  : 7-class logits (0-6); argmax at inference
+    steer       : Tanh    → [-1, 1]
+    accel       : Sigmoid → [0, 1]
+    brake       : Sigmoid → [0, 1]
+    gear_logits : (B, N_GEAR_CLASSES)  — argmax at inference
     """
 
     def __init__(self, n_in: int = N_IN, hidden: int = 256):
         super().__init__()
+
+        # Sector embedding — one learned vector per 5 m of track
+        self.track_embedding = nn.Embedding(NUM_SECTORS, EMBED_DIM)
+
+        # Backbone takes telemetry + embedding concatenated
+        backbone_in = n_in + EMBED_DIM
         self.backbone = nn.Sequential(
-            nn.Linear(n_in, hidden),
+            nn.Linear(backbone_in, hidden),
             nn.BatchNorm1d(hidden),
             nn.ReLU(),
-            nn.Dropout(0.2),
             nn.Linear(hidden, hidden),
             nn.BatchNorm1d(hidden),
             nn.ReLU(),
-            nn.Dropout(0.2),
-            nn.Linear(hidden, hidden),
-            nn.BatchNorm1d(hidden),
-            nn.ReLU(),
-            nn.Dropout(0.2),
             nn.Linear(hidden, hidden // 2),
             nn.ReLU(),
         )
-        # Separate head per output — allows independent loss functions
+
+        # Separate head per output
         self.head_steer = nn.Sequential(nn.Linear(hidden // 2, 1), nn.Tanh())
         self.head_accel = nn.Sequential(nn.Linear(hidden // 2, 1), nn.Sigmoid())
         self.head_brake = nn.Sequential(nn.Linear(hidden // 2, 1), nn.Sigmoid())
-        self.head_gear = nn.Linear(hidden // 2, N_GEAR_CLASSES)  # logits for CE loss
+        self.head_gear = nn.Linear(hidden // 2, N_GEAR_CLASSES)
 
-    def forward(self, x: torch.Tensor):
+    def forward(self, x: torch.Tensor, sector_id: torch.Tensor):
         """
+        Parameters
+        ----------
+        x         : (B, N_IN)  float32
+        sector_id : (B,)       int64
+
         Returns
         -------
-        steer  : (B, 1)
-        accel  : (B, 1)
-        brake  : (B, 1)
-        gear_logits : (B, N_GEAR_CLASSES)
+        steer, accel, brake : (B, 1)
+        gear_logits         : (B, N_GEAR_CLASSES)
         """
-        h = self.backbone(x)
+        emb = self.track_embedding(sector_id)  # (B, EMBED_DIM)
+        h = self.backbone(torch.cat([x, emb], dim=1))
         return (
             self.head_steer(h),
             self.head_accel(h),
@@ -85,15 +103,20 @@ class ActorMLP(nn.Module):
         )
 
     @torch.no_grad()
-    def predict_numpy(self, x_np: np.ndarray, scaler: StandardScaler) -> np.ndarray:
+    def predict_numpy(
+        self,
+        x_np: np.ndarray,
+        sector_id_np: np.ndarray,
+        scaler: StandardScaler,
+    ) -> np.ndarray:
         """
-        Scale → infer → return [steer, accel, brake, gear] as a numpy array.
-
-        The scaler is *required* here so callers can't accidentally skip it.
+        Scale → infer → return [steer, accel, brake, gear] as numpy array.
         """
         x_scaled = scaler.transform(x_np).astype(np.float32)
         x = torch.tensor(x_scaled).to(DEVICE)
-        steer, accel, brake, gear_logits = self.forward(x)
+        sb = torch.tensor(sector_id_np, dtype=torch.long).to(DEVICE)
+
+        steer, accel, brake, gear_logits = self.forward(x, sb)
         gear = gear_logits.argmax(dim=1, keepdim=True).float()
         out = torch.cat([steer, accel, brake, gear], dim=1)
         return out.cpu().numpy()
@@ -111,19 +134,31 @@ def compute_loss(
     accel_t,
     brake_t,
     gear_t,
-) -> torch.Tensor:
-    """Weighted multi-head loss (MSE for continuous, CE for gear)."""
+) -> tuple[torch.Tensor, dict]:
+    """
+    Weighted multi-head loss.
+      steer : MSE  (signed continuous output)
+      accel : BCE  (Sigmoid output, near-binary in practice)
+      brake : BCE  (Sigmoid output, near-binary in practice)
+      gear  : CrossEntropy
+    """
     mse = nn.functional.mse_loss
     bce = nn.functional.binary_cross_entropy
     ce = nn.functional.cross_entropy
 
-    loss = (
-        W_STEER * mse(steer_pred, steer_t)
-        + W_ACCEL * bce(accel_pred, accel_t)
-        + W_BRAKE * bce(brake_pred, brake_t)
-        + W_GEAR * ce(gear_logits, gear_t)
-    )
-    return loss
+    l_steer = mse(steer_pred, steer_t)
+    l_accel = bce(accel_pred, accel_t)
+    l_brake = bce(brake_pred, brake_t)
+    l_gear = ce(gear_logits, gear_t)
+
+    loss = W_STEER * l_steer + W_ACCEL * l_accel + W_BRAKE * l_brake + W_GEAR * l_gear
+    components = {
+        "steer": l_steer.item(),
+        "accel": l_accel.item(),
+        "brake": l_brake.item(),
+        "gear": l_gear.item(),
+    }
+    return loss, components
 
 
 # ---------------------------------------------------------------------------
@@ -132,19 +167,16 @@ def compute_loss(
 def load_data(sessions_dir: str = "sessions", turn_sessions_ratio: float = 0.0):
     """
     Load all manual_log.csv files.
-    Returns X_raw, y_continuous, y_gear, session_ids (for grouped split).
 
-    turn_sessions_ratio: fraction of sessions (0.0–1.0) that are filtered to
-                         turn rows only via is_in_turn(trackPos).
-                         Sessions are shuffled before the split so the selection
-                         is random but deterministic within a run.
+    Returns
+    -------
+    X_raw, y_continuous, y_gear, sector_ids, session_ids
     """
     session_files = sorted(glob.glob(f"{sessions_dir}/*/manual_log.csv"))
     if not session_files:
         raise FileNotFoundError(f"No CSVs found under '{sessions_dir}/'")
 
     n_turn_sessions = round(len(session_files) * turn_sessions_ratio)
-    # Shuffle so the turn-only subset isn't always the same files
     rng = np.random.default_rng(seed=42)
     shuffled = rng.permutation(len(session_files)).tolist()
     turn_indices = set(shuffled[:n_turn_sessions])
@@ -155,6 +187,7 @@ def load_data(sessions_dir: str = "sessions", turn_sessions_ratio: float = 0.0):
 
     for session_idx, f in enumerate(session_files):
         df = pd.read_csv(f)
+
         df = df[df["speedX"].abs() > MIN_SPEED_X]
         df = df[df["damage"] < MAX_DAMAGE]
         rows_before_filter += len(df)
@@ -181,17 +214,27 @@ def load_data(sessions_dir: str = "sessions", turn_sessions_ratio: float = 0.0):
     )
 
     X_raw = df[FEATURE_COLS].values.astype(np.float32)
+
     y_cont = df[["steer", "accel", "brake"]].values.astype(np.float32)
+
     gear_raw = df["gear"].values
     y_gear = np.clip(
         np.round(gear_raw.astype(np.float32)).astype(np.int64),
         0,
         N_GEAR_CLASSES - 1,
     )
+
+    # Sector IDs — clipped to valid embedding range
+    sector_ids = (df["distFromStart"] / SECTOR_SIZE_M).astype(int)
+    sector_ids = sector_ids.clip(0, NUM_SECTORS - 1).values.astype(np.int64)
+
     session_ids = df["_session"].values
-    return X_raw, y_cont, y_gear, session_ids
+    return X_raw, y_cont, y_gear, sector_ids, session_ids
 
 
+# ---------------------------------------------------------------------------
+# Early stopping
+# ---------------------------------------------------------------------------
 class EarlyStopping:
     def __init__(self, patience: int = 15, min_delta: float = 1e-4):
         self.patience = patience
@@ -218,18 +261,18 @@ def pretrain_bc(
     lr: float = 1e-3,
     save_path: str = "actor_bc.pt",
     scaler_path: str = "actor_scaler.pkl",
-    val_fraction: float = 0.08,
+    val_fraction: float = 0.07,
     seed: int = 42,
 ):
     torch.manual_seed(seed)
     np.random.seed(seed)
 
     # ── Data ────────────────────────────────────────────────────────────────
-    X_raw, y_cont, y_gear, session_ids = load_data(
-        sessions_dir, turn_sessions_ratio=0.1
+    X_raw, y_cont, y_gear, sector_ids, session_ids = load_data(
+        sessions_dir, turn_sessions_ratio=TURN_SESSIONS_RATIO
     )
 
-    # Session-level train/val split — prevents leakage between correlated frames
+    # Session-level train/val split
     splitter = GroupShuffleSplit(n_splits=1, test_size=val_fraction, random_state=seed)
     train_idx, val_idx = next(splitter.split(X_raw, groups=session_ids))
 
@@ -244,15 +287,16 @@ def pretrain_bc(
             torch.tensor(X, dtype=torch.float32),
             torch.tensor(y_cont[idx], dtype=torch.float32),
             torch.tensor(y_gear[idx], dtype=torch.long),
+            torch.tensor(sector_ids[idx], dtype=torch.long),
         )
 
-    # Move tensors to CPU first; per-batch transfer avoids OOM on large logs
     train_ds = torch.utils.data.TensorDataset(*make_tensors(train_idx, X_train))
     val_ds = torch.utils.data.TensorDataset(*make_tensors(val_idx, X_val))
 
-    # Oversample braking frames to counter class imbalance
+    # Oversample braking frames
+    steer_col = np.abs(y_cont[train_idx, 0])
     brake_col = y_cont[train_idx, 2]
-    weights = np.where(brake_col > 0.05, 3.0, 1.0)  # 3× weight for braking
+    weights = np.where(brake_col > 0.05, 2.0, np.where(steer_col > 0.15, 2.5, 1.0))
     sampler = torch.utils.data.WeightedRandomSampler(
         weights=torch.tensor(weights, dtype=torch.float32),
         num_samples=len(train_ds),
@@ -260,7 +304,8 @@ def pretrain_bc(
     )
 
     train_loader = torch.utils.data.DataLoader(
-        train_ds, batch_size=1024, sampler=sampler
+        train_ds,
+        batch_size=1024,  # sampler=sampler
     )
     val_loader = torch.utils.data.DataLoader(val_ds, batch_size=512, shuffle=False)
 
@@ -269,22 +314,24 @@ def pretrain_bc(
     opt = torch.optim.Adam(model.parameters(), lr=lr, weight_decay=1e-4)
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=epochs)
 
-    best_val_loss = float("inf")
-
     early_stop = EarlyStopping(patience=15, min_delta=1e-4)
+    best_val_loss = float("inf")
 
     # ── Loop ─────────────────────────────────────────────────────────────────
     for epoch in range(epochs):
         # ── Train ──
         model.train()
         train_loss = 0.0
-        for xb, yb_cont, yb_gear in train_loader:
+        train_comp: dict[str, float] = {}
+
+        for xb, yb_cont, yb_gear, sb in train_loader:
             xb = xb.to(DEVICE)
             yb_cont = yb_cont.to(DEVICE)
             yb_gear = yb_gear.to(DEVICE)
+            sb = sb.to(DEVICE)
 
-            steer_p, accel_p, brake_p, gear_l = model(xb)
-            loss = compute_loss(
+            steer_p, accel_p, brake_p, gear_l = model(xb, sb)
+            loss, comp = compute_loss(
                 steer_p,
                 accel_p,
                 brake_p,
@@ -298,18 +345,25 @@ def pretrain_bc(
             loss.backward()
             nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
             opt.step()
+
             train_loss += loss.item()
+            for k, v in comp.items():
+                train_comp[k] = train_comp.get(k, 0.0) + v
 
         # ── Validate ──
         model.eval()
         val_loss = 0.0
+        val_comp: dict[str, float] = {}
+
         with torch.no_grad():
-            for xb, yb_cont, yb_gear in val_loader:
+            for xb, yb_cont, yb_gear, sb in val_loader:
                 xb = xb.to(DEVICE)
                 yb_cont = yb_cont.to(DEVICE)
                 yb_gear = yb_gear.to(DEVICE)
-                steer_p, accel_p, brake_p, gear_l = model(xb)
-                val_loss += compute_loss(
+                sb = sb.to(DEVICE)
+
+                steer_p, accel_p, brake_p, gear_l = model(xb, sb)
+                loss, comp = compute_loss(
                     steer_p,
                     accel_p,
                     brake_p,
@@ -318,15 +372,31 @@ def pretrain_bc(
                     yb_cont[:, 1:2],
                     yb_cont[:, 2:3],
                     yb_gear,
-                ).item()
+                )
+                val_loss += loss.item()
+                for k, v in comp.items():
+                    val_comp[k] = val_comp.get(k, 0.0) + v
 
         sched.step()
 
         avg_train = train_loss / len(train_loader)
         avg_val = val_loss / len(val_loader)
+        n_tr, n_val = len(train_loader), len(val_loader)
 
         if epoch % 10 == 0:
-            print(f"  epoch {epoch:3d} | train={avg_train:.5f} | val={avg_val:.5f}")
+            print(
+                f"epoch {epoch:3d} | "
+                f"train={avg_train:.4f} "
+                f"(st={train_comp['steer'] / n_tr:.4f} "
+                f"ac={train_comp['accel'] / n_tr:.4f} "
+                f"br={train_comp['brake'] / n_tr:.4f} "
+                f"gr={train_comp['gear'] / n_tr:.4f}) | "
+                f"val={avg_val:.4f} "
+                f"(st={val_comp['steer'] / n_val:.4f} "
+                f"ac={val_comp['accel'] / n_val:.4f} "
+                f"br={val_comp['brake'] / n_val:.4f} "
+                f"gr={val_comp['gear'] / n_val:.4f})"
+            )
 
         # Save best checkpoint
         if avg_val < best_val_loss:
@@ -335,7 +405,8 @@ def pretrain_bc(
 
         if early_stop.step(avg_val):
             print(
-                f"Early stopping at epoch {epoch} (no improvement for {early_stop.patience} epochs)"
+                f"Early stopping at epoch {epoch} "
+                f"(no improvement for {early_stop.patience} epochs)"
             )
             break
 
@@ -346,7 +417,9 @@ def pretrain_bc(
     model.eval()
 
     sample_idx = np.random.choice(len(X_raw), size=5, replace=False)
-    sample_preds = model.predict_numpy(X_raw[sample_idx], scaler)
+    sample_sids = sector_ids[sample_idx]
+    sample_preds = model.predict_numpy(X_raw[sample_idx], sample_sids, scaler)
+
     print("\nSample predictions [steer, accel, brake, gear]:")
     print(sample_preds)
     print("Sample targets:")

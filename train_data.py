@@ -17,11 +17,11 @@ SCALAR_COLS = [
     # "rearLeftSpin",
     # "rearRightSpin",
     "trackPos",
-    "distFromStart",
+    # "distFromStart",
     "angle",
 ]
 
-FEATURE_COLS = SCALAR_COLS + TRACK_COLS + FOCUS_COLS
+FEATURE_COLS = SCALAR_COLS + TRACK_COLS
 TARGET_COLS = ["steer", "accel", "brake", "gear"]
 
 # ──────────────────────────────────────────────

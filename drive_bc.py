@@ -5,7 +5,7 @@ import joblib
 import numpy as np
 import snakeoil3_jm2 as snakeoil3
 import torch
-from neural_policy import DEVICE, ActorMLP
+from neural_policy import DEVICE, NUM_SECTORS, ActorMLP
 from train_data import N_FOCUS, N_TRACK
 
 
@@ -24,7 +24,7 @@ def build_feature(S):
         # float(wheel_spin[2]),  # rearLeft
         # float(wheel_spin[3]),  # rearRight
         float(S.get("trackPos", 0)),
-        float(S.get("distFromStart", S.get("distRaced", 0))),  # key varies by version
+        # float(S.get("distFromStart", S.get("distRaced", 0))),  # key varies by version
         float(S.get("angle", 0)),
     ]
 
@@ -36,7 +36,7 @@ def build_feature(S):
     focus += [0.0] * (N_FOCUS - len(focus))
     focus = focus[:N_FOCUS]
 
-    return np.array(scalars + track + focus, dtype=np.float32).reshape(1, -1)
+    return np.array(scalars + track, dtype=np.float32).reshape(1, -1)
 
 
 scaler = joblib.load("actor_scaler.pkl")
@@ -58,19 +58,20 @@ while True:
         if client.so is None:
             break
 
-        raw = build_feature(S)  # shape (1, 23), numpy
-        out = model.predict_numpy(raw, scaler)[
-            0
-        ]  # scaler applied inside, returns numpy
+        # Replace the raw/out lines in the main loop with:
+        dist = float(S.get("distFromStart", S.get("distRaced", 0)))
+        sector_id = np.array([int(dist / 5.0)], dtype=np.int64).clip(0, NUM_SECTORS - 1)
+
+        raw = build_feature(S)
+        out = model.predict_numpy(raw, sector_id, scaler)[0]
 
         steer = float(np.clip(out[0], -1, 1))
         accel = float(np.clip(out[1], 0, 1))
         brake = float(np.clip(out[2], 0, 1))
         gear = int(np.clip(round(out[3]), 0, 6))
 
-        accel = max(
-            accel, (30 - S.get("speedX", 0.0)) / 30 * 0.8
-        )  # fade out override as speed increases
+        # fade out accel rule for start
+        # accel = max(accel, (30 - S.get("speedX", 0.0)) / 30 * 0.8)
 
         R = client.R.d
         R["steer"] = steer
