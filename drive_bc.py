@@ -18,13 +18,13 @@ def build_feature(S):
         float(S.get("speedX", 0)),
         float(S.get("speedY", 0)),
         # float(S.get("speedZ", 0)),
-        float(S.get("rpm", 0)),
+        # float(S.get("rpm", 0)),
         # float(wheel_spin[0]),  # frontLeft
         # float(wheel_spin[1]),  # frontRight
         # float(wheel_spin[2]),  # rearLeft
         # float(wheel_spin[3]),  # rearRight
         float(S.get("trackPos", 0)),
-        # float(S.get("distFromStart", S.get("distRaced", 0))),  # key varies by version
+        float(S.get("distFromStart", S.get("distRaced", 0))),  # key varies by version
         float(S.get("angle", 0)),
     ]
 

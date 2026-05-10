@@ -11,13 +11,13 @@ SCALAR_COLS = [
     "speedX",
     "speedY",
     # "speedZ",
-    "rpm",
+    # "rpm",
     # "frontLeftSpin",
     # "frontRightSpin",
     # "rearLeftSpin",
     # "rearRightSpin",
     "trackPos",
-    # "distFromStart",
+    "distFromStart",
     "angle",
 ]
 
