@@ -229,7 +229,7 @@ def load_data(sessions_dir: str = "sessions", turn_sessions_ratio: float = 0.0):
 # Early stopping
 # ---------------------------------------------------------------------------
 class EarlyStopping:
-    def __init__(self, patience: int = 15, min_delta: float = 1e-5):
+    def __init__(self, patience: int, min_delta: float):
         self.patience = patience
         self.min_delta = min_delta
         self.best = float("inf")
@@ -329,7 +329,7 @@ def pretrain_bc(
     )
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=epochs)
 
-    early_stop = EarlyStopping(patience=int(CONFIG["patience"]), min_delta=1e-7)
+    early_stop = EarlyStopping(patience=int(CONFIG["patience"]), min_delta=1e-5)
     best_val_loss = float("inf")
 
     # ── Loop ─────────────────────────────────────────────────────────────────
