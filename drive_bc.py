@@ -58,7 +58,6 @@ while True:
         if client.so is None:
             break
 
-        # Replace the raw/out lines in the main loop with:
         dist = float(S.get("distFromStart", S.get("distRaced", 0)))
         sector_id = np.array([int(dist / 5.0)], dtype=np.int64).clip(0, NUM_SECTORS - 1)
 
@@ -69,9 +68,6 @@ while True:
         accel = float(np.clip(out[1], 0, 1))
         brake = float(np.clip(out[2], 0, 1))
         gear = int(np.clip(round(out[3]), 0, 6))
-
-        # fade out accel rule for start
-        # accel = max(accel, (30 - S.get("speedX", 0.0)) / 30 * 0.8)
 
         R = client.R.d
         R["steer"] = steer

@@ -19,6 +19,8 @@ import joblib
 import numpy as np
 import snakeoil3_jm2 as snakeoil3
 import torch
+from drive_bc import build_feature
+from drive_manual import filter_csv_by_sectors
 from neural_policy import DEVICE, NUM_SECTORS, ActorMLP
 from pynput.keyboard import Key, Listener
 from train_data import (
@@ -31,24 +33,7 @@ from train_data import (
 )
 
 
-# ── Reuse your existing build_feature ────────────────────────────────────────
-def build_feature(S):
-    wheel_spin = list(S.get("wheelSpinVel", [0.0] * 4))
-    wheel_spin += [0.0] * (4 - len(wheel_spin))
-    scalars = [
-        float(S.get("speedX", 0)),
-        float(S.get("speedY", 0)),
-        float(S.get("trackPos", 0)),
-        float(S.get("distFromStart", S.get("distRaced", 0))),
-        float(S.get("angle", 0)),
-    ]
-    track = list(S.get("track", []))
-    track += [0.0] * (N_TRACK - len(track))
-    track = track[:N_TRACK]
-    return np.array(scalars + track, dtype=np.float32).reshape(1, -1)
-
-
-# ── Lightweight human takeover controller ────────────────────────────────────
+# Human takeover controller
 class TakeoverController:
     """
     Only activates when the human presses a key.
@@ -148,40 +133,6 @@ def make_csv_row(S, action, mode: str) -> str:
     )
 
 
-def filter_csv_by_sectors(csv_path: str, session_dir: str) -> None:
-    """Identical to the one in arcade_controller.py."""
-    print_sectors()
-    print("Filter recorded DAgger data by sector.")
-    print("  Tip: keep ONLY the sectors where the model made errors.\n")
-    raw = input("Select sectors: ").strip().lower()
-
-    if raw in ("n", "0"):
-        shutil.rmtree(session_dir)
-        print(f"  ✗ Session eliminated.\n")
-        return
-
-    sel = parse_selection(raw)
-
-    with open(csv_path, "r") as f:
-        lines = f.readlines()
-
-    header = lines[0]
-    cols = header.strip().split(",")
-    dist_i = cols.index("distFromStart")
-
-    kept = [
-        ln
-        for ln in lines[1:]
-        if len(sel) and is_in_selection(float(ln.split(",")[dist_i]), sel)
-    ]
-
-    with open(csv_path, "w") as f:
-        f.writelines([header] + kept)
-
-    print(f"  ✓ {len(kept)}/{len(lines) - 1} rows kept.\n")
-
-
-# ── Main ─────────────────────────────────────────────────────────────────────
 def main():
     scaler = joblib.load("actor_scaler.pkl")
     model = ActorMLP().to(DEVICE)
@@ -196,7 +147,6 @@ def main():
     print("  W/S = gear up/down (active in both modes)\n")
 
     while True:
-        # ── Connect ──────────────────────────────────────────────────────────
         client = None
         while client is None:
             try:
@@ -205,7 +155,6 @@ def main():
             except Exception:
                 time.sleep(2)
 
-        # ── Session setup ────────────────────────────────────────────────────
         ts = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
         session_dir = os.path.join("sessions", f"dagger_{ts}")
         os.makedirs(session_dir, exist_ok=True)
@@ -236,7 +185,6 @@ def main():
                     filter_csv_by_sectors(csv_path, session_dir)
                     break
 
-                # ── Compute model action ──────────────────────────────────
                 dist = float(S.get("distFromStart", S.get("distRaced", 0)))
                 sector_id = np.array([int(dist / 5.0)], dtype=np.int64).clip(
                     0, NUM_SECTORS - 1
@@ -251,7 +199,7 @@ def main():
                     "gear": int(np.clip(round(model_out[3]), 0, 6)),
                 }
 
-                # ── Choose action: human overrides if any key held ────────
+                # Choose action
                 speed = float(S.get("speedX", 0))
                 if human.human_active:
                     action = human.update(speed)
@@ -265,14 +213,12 @@ def main():
                     action = model_action
                     mode = "M"
 
-                # ── Send action to TORCS ──────────────────────────────────
                 client.R.d["steer"] = action["steer"]
                 client.R.d["accel"] = action["accel"]
                 client.R.d["brake"] = action["brake"]
                 client.R.d["gear"] = action["gear"]
                 client.respond_to_server()
 
-                # ── Log frame ────────────────────────────────────────────
                 csv_buffer.append(make_csv_row(S, action, mode))
                 step += 1
 

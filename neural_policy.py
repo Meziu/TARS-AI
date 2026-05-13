@@ -5,35 +5,42 @@ import numpy as np
 import pandas as pd
 import torch
 import torch.nn as nn
-from best_configs import CONFIG_A, CONFIG_A2, CONFIG_B, CONFIG_C
 from sklearn.model_selection import GroupShuffleSplit
 from sklearn.preprocessing import StandardScaler
-from train_data import FEATURE_COLS, MODEL_PATH, TARGET_COLS, is_in_turn
+from train_data import FEATURE_COLS, is_in_turn
 
-# ---------------------------------------------------------------------------
-# Constants
-# ---------------------------------------------------------------------------
 DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 N_IN = len(FEATURE_COLS)
 N_CONTINUOUS = 3  # steer, accel, brake
-N_GEAR_CLASSES = 7  # gears 0-6  (0 = neutral / reverse)
+N_GEAR_CLASSES = 7  # gears 0-6  (no reverse, aim for speed)
 
-# Track embedding constants
 TRACK_LENGTH_M = 3610  # Corkscrew lap length in metres
-SECTOR_SIZE_M = 5.0  # one embedding vector per 5 m
-NUM_SECTORS = int(TRACK_LENGTH_M / SECTOR_SIZE_M) + 1  # 723
-
-# Data-filtering thresholds
-MIN_SPEED_X = -0.1
-MAX_DAMAGE = 1000
 
 # ---------------- MODEL PARAMETERS ----------------
 EPOCHS = 100
-CONFIG = CONFIG_A2
-TURN_SESSIONS_RATIO = 0.0
-MAX_POS_BREAK_WEIGHT = 1.4
-MIN_ROWS_FULL_LAP = 3300
-EARLY_STOP = False
+CONFIG = dict(
+    hidden=128,
+    embed_dim=64,
+    dropout=0.10,
+    lr=3.34e-4,
+    weight_decay=9.93e-5,
+    batch_size=1024,
+    w_steer=1.9,
+    w_accel=0.6,
+    w_brake=0.2,
+    w_gear=0.2,
+    max_pos_break_weight=1.4,
+    use_sampler=False,
+    turn_sessions_ratio=0.0,
+    min_speed_x=-0.1,
+    max_damage=1000,
+    min_rows_full_lap=3300,
+    sector_size_m=5.0,
+    early_stop=False,
+    patience=30,
+)
+
+NUM_SECTORS = int(TRACK_LENGTH_M / CONFIG["sector_size_m"]) + 1  # 723
 
 
 # ---------------------------------------------------------------------------
@@ -45,7 +52,7 @@ class ActorMLP(nn.Module):
 
     Inputs
     ------
-    x          : (B, N_IN)   scaled telemetry features (distFromStart removed)
+    x          : (B, N_IN)   scaled telemetry features
     sector_id  : (B,)        int64 — floor(distFromStart / SECTOR_SIZE_M)
 
     Outputs
@@ -62,7 +69,7 @@ class ActorMLP(nn.Module):
         embed_dim = int(CONFIG["embed_dim"])
         dropout = CONFIG["dropout"]
 
-        # Sector embedding — one learned vector per 5 m of track
+        # Sector embedding
         self.track_embedding = nn.Embedding(NUM_SECTORS, embed_dim)
 
         # Backbone takes telemetry + embedding concatenated
@@ -80,7 +87,7 @@ class ActorMLP(nn.Module):
             nn.ReLU(),
         )
 
-        # Separate head per output
+        # Separate heads
         self.head_steer = nn.Sequential(nn.Linear(hidden // 2, 1), nn.Tanh())
         self.head_accel = nn.Sequential(nn.Linear(hidden // 2, 1), nn.Sigmoid())
         self.head_brake = nn.Linear(hidden // 2, 1)
@@ -115,7 +122,7 @@ class ActorMLP(nn.Module):
         sb = torch.tensor(sector_id_np, dtype=torch.long).to(DEVICE)
 
         steer, accel, brake_logit, gear_logits = self.forward(x, sb)
-        brake = torch.sigmoid(brake_logit)  # apply sigmoid here now
+        brake = torch.sigmoid(brake_logit)
         gear = gear_logits.argmax(dim=1, keepdim=True).float()
         out = torch.cat([steer, accel, brake, gear], dim=1)
         return out.cpu().numpy()
@@ -127,7 +134,7 @@ class ActorMLP(nn.Module):
 def compute_loss(
     steer_pred,
     accel_pred,
-    brake_logit,  # renamed to make it clear it's a logit now
+    brake_logit,
     gear_logits,
     steer_t,
     accel_t,
@@ -184,15 +191,15 @@ def load_data(sessions_dir: str = "sessions", turn_sessions_ratio: float = 0.0):
     for session_idx, f in enumerate(session_files):
         df = pd.read_csv(f)
 
-        if len(df) < MIN_ROWS_FULL_LAP:
+        if len(df) < CONFIG["min_rows_full_lap"]:
             print(f"Cut session with {len(df)} rows, too short.")
             continue
 
         if "dagger" in f:
             df = df[df["mode"] == "H"]
 
-        df = df[df["speedX"].abs() > MIN_SPEED_X]
-        df = df[df["damage"] < MAX_DAMAGE]
+        df = df[df["speedX"].abs() > CONFIG["min_speed_x"]]
+        df = df[df["damage"] < CONFIG["max_damage"]]
         rows_before_filter += len(df)
 
         if session_idx in turn_indices:
@@ -227,8 +234,8 @@ def load_data(sessions_dir: str = "sessions", turn_sessions_ratio: float = 0.0):
         N_GEAR_CLASSES - 1,
     )
 
-    # Sector IDs — clipped to valid embedding range
-    sector_ids = (df["distFromStart"] / SECTOR_SIZE_M).astype(int)
+    # Sector IDs
+    sector_ids = (df["distFromStart"] / CONFIG["sector_size_m"]).astype(int)
     sector_ids = sector_ids.clip(0, NUM_SECTORS - 1).values.astype(np.int64)
 
     session_ids = df["_session"].values
@@ -236,7 +243,7 @@ def load_data(sessions_dir: str = "sessions", turn_sessions_ratio: float = 0.0):
 
 
 # ---------------------------------------------------------------------------
-# Early stopping
+# Early training stopping
 # ---------------------------------------------------------------------------
 class EarlyStopping:
     def __init__(self, patience: int, min_delta: float):
@@ -252,7 +259,7 @@ class EarlyStopping:
             self.counter = 0
         else:
             self.counter += 1
-        if EARLY_STOP:
+        if CONFIG["early_stop"]:
             return self.counter >= self.patience
         else:
             return False
@@ -275,7 +282,7 @@ def pretrain_bc(
 
     # ── Data ────────────────────────────────────────────────────────────────
     X_raw, y_cont, y_gear, sector_ids, session_ids = load_data(
-        sessions_dir, turn_sessions_ratio=TURN_SESSIONS_RATIO
+        sessions_dir, turn_sessions_ratio=CONFIG["turn_sessions_ratio"]
     )
 
     # Session-level train/val split
@@ -285,7 +292,7 @@ def pretrain_bc(
     brake_col = y_cont[train_idx, 2]
     n_pos = (brake_col > 0.25).sum()
     n_neg = len(brake_col) - n_pos
-    pos_weight_value = min(n_neg / n_pos, MAX_POS_BREAK_WEIGHT)
+    pos_weight_value = min(n_neg / n_pos, CONFIG["max_pos_break_weight"])
     print(
         f"Brake pos_weight: {pos_weight_value:.1f}  ({n_pos} braking / {n_neg} non-braking frames)"
     )
@@ -308,20 +315,20 @@ def pretrain_bc(
     train_ds = torch.utils.data.TensorDataset(*make_tensors(train_idx, X_train))
     val_ds = torch.utils.data.TensorDataset(*make_tensors(val_idx, X_val))
 
-    steer_col = np.abs(y_cont[train_idx, 0])
-    brake_col = y_cont[train_idx, 2]
-    weights = np.where(
-        brake_col > 0.15,
-        2.0,
-        np.where(steer_col > 0.15, 1.5, 1.0),
-    )  # lower turning boost slightly
-    sampler = torch.utils.data.WeightedRandomSampler(
-        weights=torch.tensor(weights, dtype=torch.float32),
-        num_samples=len(train_ds),
-        replacement=True,
-    )
-
     if CONFIG["use_sampler"]:
+        steer_col = np.abs(y_cont[train_idx, 0])
+        brake_col = y_cont[train_idx, 2]
+        weights = np.where(
+            brake_col > 0.15,
+            2.0,
+            np.where(steer_col > 0.15, 1.5, 1.0),
+        )
+        sampler = torch.utils.data.WeightedRandomSampler(
+            weights=torch.tensor(weights, dtype=torch.float32),
+            num_samples=len(train_ds),
+            replacement=True,
+        )
+
         train_loader = torch.utils.data.DataLoader(
             train_ds, batch_size=int(CONFIG["batch_size"]), sampler=sampler
         )
@@ -345,9 +352,8 @@ def pretrain_bc(
     early_stop = EarlyStopping(patience=int(CONFIG["patience"]), min_delta=1e-5)
     best_val_loss = float("inf")
 
-    # ── Loop ─────────────────────────────────────────────────────────────────
+    # Training Loop
     for epoch in range(epochs):
-        # ── Train ──
         model.train()
         train_loss = 0.0
         train_comp: dict[str, float] = {}
@@ -379,7 +385,7 @@ def pretrain_bc(
             for k, v in comp.items():
                 train_comp[k] = train_comp.get(k, 0.0) + v
 
-        # ── Validate ──
+        # Test Inference
         model.eval()
         val_loss = 0.0
         val_comp: dict[str, float] = {}
@@ -442,7 +448,7 @@ def pretrain_bc(
 
     print(f"Best val loss: {best_val_loss:.5f} — model saved → {save_path}")
 
-    # ── Sanity check ─────────────────────────────────────────────────────────
+    # Sanity check
     model.load_state_dict(torch.load(save_path, map_location=DEVICE, weights_only=True))
     model.eval()
 
@@ -455,24 +461,11 @@ def pretrain_bc(
     print("Sample targets:")
     print(np.column_stack([y_cont[sample_idx], y_gear[sample_idx]]))
 
-    # Replace the existing brake sanity check with:
+    # Brake sanity check (best results found slightly above 9.0%)
     rng_idx = np.random.choice(len(X_raw), size=5000, replace=False)
     brake_preds = model.predict_numpy(X_raw[rng_idx], sector_ids[rng_idx], scaler)[:, 2]
     print(f"Brake > 0.3 in {(brake_preds > 0.3).mean() * 100:.1f}% of random frames")
     print(f"Max brake predicted: {brake_preds.max():.3f}")
-
-    # Turn 2 specific check
-    turn2_mask = (sector_ids >= 144) & (sector_ids <= 164)
-    turn2_preds = model.predict_numpy(X_raw[turn2_mask], sector_ids[turn2_mask], scaler)
-    print(
-        f"\nTurn 2 brake: mean={turn2_preds[:, 2].mean():.3f}, max={turn2_preds[:, 2].max():.3f}"
-    )
-    print(f"Turn 2 accel: mean={turn2_preds[:, 1].mean():.3f}")
-    gt_brake_turn2 = y_cont[turn2_mask, 2]
-    print(
-        f"Turn 2 GT brake: mean={gt_brake_turn2.mean():.3f}, max={gt_brake_turn2.max():.3f}, "
-        f"% > 0.1: {(gt_brake_turn2 > 0.1).mean() * 100:.1f}%"
-    )
 
     return model, scaler
 
