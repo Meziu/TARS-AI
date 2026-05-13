@@ -37,10 +37,10 @@ CONFIG_A2 = dict(
     lr=3.34e-4,
     weight_decay=9.93e-5,
     batch_size=1024,
-    w_steer=1.8,
+    w_steer=1.9,
     w_accel=0.6,
-    w_brake=0.3,
-    w_gear=0.7,
+    w_brake=0.2,
+    w_gear=0.2,
     use_sampler=False,
     patience=30,
 )

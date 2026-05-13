@@ -28,9 +28,13 @@ MIN_SPEED_X = -0.1
 MAX_DAMAGE = 1000
 
 # ---------------- MODEL PARAMETERS ----------------
-EPOCHS = 300
+EPOCHS = 100
 CONFIG = CONFIG_A2
 TURN_SESSIONS_RATIO = 0.0
+MAX_POS_BREAK_WEIGHT = 2.5
+MIN_ROWS_FULL_LAP = 3300
+EARLY_STOP = False
+# TRAIN AS IS DIPSHIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIT
 
 
 # ---------------------------------------------------------------------------
@@ -181,6 +185,13 @@ def load_data(sessions_dir: str = "sessions", turn_sessions_ratio: float = 0.0):
     for session_idx, f in enumerate(session_files):
         df = pd.read_csv(f)
 
+        if len(df) < MIN_ROWS_FULL_LAP:
+            print(f"Cut session with {len(df)} rows, too short.")
+            continue
+
+        if "dagger" in f:
+            df = df[df["mode"] == "H"]
+
         df = df[df["speedX"].abs() > MIN_SPEED_X]
         df = df[df["damage"] < MAX_DAMAGE]
         rows_before_filter += len(df)
@@ -242,7 +253,10 @@ class EarlyStopping:
             self.counter = 0
         else:
             self.counter += 1
-        return self.counter >= self.patience
+        if EARLY_STOP:
+            return self.counter >= self.patience
+        else:
+            return False
 
 
 # ---------------------------------------------------------------------------
@@ -272,7 +286,7 @@ def pretrain_bc(
     brake_col = y_cont[train_idx, 2]
     n_pos = (brake_col > 0.25).sum()
     n_neg = len(brake_col) - n_pos
-    pos_weight_value = min(n_neg / n_pos, 2.5)
+    pos_weight_value = min(n_neg / n_pos, MAX_POS_BREAK_WEIGHT)
     print(
         f"Brake pos_weight: {pos_weight_value:.1f}  ({n_pos} braking / {n_neg} non-braking frames)"
     )
