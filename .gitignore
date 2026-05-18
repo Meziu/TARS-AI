@@ -1,8 +1,5 @@
 __pycache__
-sessions
 knn_driver.pkl
-actor_bc.pt
-actor_scaler.pkl
 trajectory.png
 old_sessions
 train_images
