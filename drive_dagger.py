@@ -4,14 +4,9 @@ drive_dagger.py — DAgger data collection.
 Model drives by default.
 Hold any arrow key to take over with human input.
 Every frame is logged regardless of who is driving.
-Use the sector filter at end of session to keep only the
-sectors where the model made errors (e.g. last turn approach).
-
-Add the saved session to your sessions/ folder and retrain normally.
 """
 
 import os
-import shutil
 import time
 from datetime import datetime
 
@@ -23,14 +18,6 @@ from drive_bc import build_feature
 from drive_manual import filter_csv_by_sectors
 from neural_policy import DEVICE, NUM_SECTORS, ActorMLP
 from pynput.keyboard import Key, Listener
-from train_data import (
-    N_FOCUS,
-    N_TRACK,
-    SECTORS,
-    is_in_selection,
-    parse_selection,
-    print_sectors,
-)
 
 
 # Human takeover controller

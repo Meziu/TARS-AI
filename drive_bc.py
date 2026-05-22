@@ -1,4 +1,3 @@
-# drive_bc.py  — zero RL, zero noise, just the MLP
 import time
 
 import joblib
