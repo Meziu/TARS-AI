@@ -5,11 +5,11 @@ from datetime import datetime
 
 import numpy as np
 import snakeoil3_jm2 as snakeoil3
-from coords_to_img import draw_trajectory
+from minimap.coords_to_img import draw_trajectory
 from pynput.keyboard import Key, Listener
 from train_data import SECTORS, is_in_selection, parse_selection, print_sectors
 
-centerline = np.load("centerline.npy")
+centerline = np.load("minimap/centerline.npy")
 
 
 class ArcadeController:
@@ -219,7 +219,7 @@ def run_session(controller):
                 filter_csv_by_sectors(csv_path, session_dir)
                 draw_trajectory(
                     telemetry,
-                    "corkscrew_map.png",
+                    "minimap/corkscrew_map.png",
                     raw_points=centerline,
                 )
                 return
