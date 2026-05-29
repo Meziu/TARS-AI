@@ -24,9 +24,14 @@ SCALAR_COLS = [
 FEATURE_COLS = SCALAR_COLS + TRACK_COLS
 TARGET_COLS = ["steer", "accel", "brake", "gear"]
 
-# ──────────────────────────────────────────────
-# 1. Settori del circuito
-# ──────────────────────────────────────────────
+CSV_HEADER = (
+    "time,steer,accel,brake,gear,speedX,speedY,speedZ,frontLeftSpin,frontRightSpin,rearLeftSpin,rearRightSpin,trackPos,distFromStart,angle,rpm,damage,"
+    + ",".join(f"track_{i}" for i in range(19))
+    + ","
+    + ",".join(f"focus_{i}" for i in range(5))
+    + "\n"
+)
+
 #   [start_m, end_m, nome]
 SECTORS = [
     (0, 390, "Rettilineo 1"),
@@ -67,9 +72,6 @@ for i, (s, e, name) in enumerate(SECTORS):
 names = np.array(names)
 
 
-# ──────────────────────────────────────────────
-# 2. Stampa
-# ──────────────────────────────────────────────
 def print_sectors(ids=None):
     mask = (
         np.ones(len(sectors), dtype=bool)
@@ -90,9 +92,6 @@ def print_sectors(ids=None):
     print(f"  Totale: {rows['length_m'].sum():.0f} m  —  {mask.sum()} settori\n")
 
 
-# ──────────────────────────────────────────────
-# 3. Parsing selezione
-# ──────────────────────────────────────────────
 def parse_selection(raw: str) -> np.ndarray:
     """
     Formati accettati (combinabili con virgola):

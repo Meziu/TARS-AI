@@ -1,11 +1,3 @@
-"""
-drive_dagger.py — DAgger data collection.
-
-Model drives by default.
-Hold any arrow key to take over with human input.
-Every frame is logged regardless of who is driving.
-"""
-
 import os
 import time
 from datetime import datetime
@@ -18,14 +10,12 @@ from drive_bc import build_feature
 from drive_manual import filter_csv_by_sectors
 from neural_policy import DEVICE, NUM_SECTORS, ActorMLP
 from pynput.keyboard import Key, Listener
+from train_data import CSV_HEADER
 
 
-# Human takeover controller
 class TakeoverController:
     """
     Only activates when the human presses a key.
-    Mirrors the smoothing logic from ArcadeController so
-    the recorded actions look like normal human driving data.
     """
 
     def __init__(self):
@@ -50,9 +40,7 @@ class TakeoverController:
     def _release(self, key):
         self.keys.discard(key)
 
-    @property
     def human_active(self) -> bool:
-        """True if any driving key is currently held."""
         return bool(self.keys & {Key.up, Key.down, Key.left, Key.right})
 
     def update(self, speed: float) -> dict:
@@ -87,27 +75,13 @@ class TakeoverController:
         }
 
 
-# ── CSV helpers (same format as manual_log.csv) ──────────────────────────────
-CSV_HEADER = (
-    "time,mode,steer,accel,brake,gear,speedX,speedY,speedZ,"
-    "frontLeftSpin,frontRightSpin,rearLeftSpin,rearRightSpin,"
-    "trackPos,distFromStart,angle,rpm,damage,"
-    + ",".join(f"track_{i}" for i in range(19))
-    + ","
-    + ",".join(f"focus_{i}" for i in range(5))
-    + "\n"
-)
-
-
-def make_csv_row(S, action, mode: str) -> str:
-    """mode is 'H' (human) or 'M' (model) — stored as a comment prefix,
-    but the row format stays identical to manual_log.csv so training
-    code needs zero changes."""
+def make_csv_row(S, action) -> str:
     track = list(S.get("track", [0] * 19)) + [0] * 19
     focus = list(S.get("focus", [0] * 5)) + [0] * 5
     ws = list(S.get("wheelSpinVel", [0] * 4)) + [0] * 4
+
     return (
-        f"{S.get('curLapTime')},{mode},"
+        f"{S.get('curLapTime')},"
         f"{action['steer']},{action['accel']},{action['brake']},{action['gear']},"
         f"{S.get('speedX', 0)},{S.get('speedY', 0)},{S.get('speedZ', 0)},"
         f"{ws[0]},{ws[1]},{ws[2]},{ws[3]},"
@@ -129,9 +103,9 @@ def main():
     human = TakeoverController()
 
     print("DAgger driver ready.")
-    print("  Model drives autonomously.")
-    print("  Hold arrow keys to take over — your input will be recorded.")
-    print("  W/S = gear up/down (active in both modes)\n")
+    print("Model drives autonomously.")
+    print("Hold arrow keys to take over — your input will be recorded.")
+    print("W/S = gear up/down (active in both modes)\n")
 
     while True:
         client = None
@@ -158,7 +132,6 @@ def main():
                 client.get_servers_input()
                 S = client.S.d
 
-                # ── Session ended ─────────────────────────────────────────
                 if client.so is None:
                     csv_file.writelines(csv_buffer)
                     csv_file.flush()
@@ -186,19 +159,19 @@ def main():
                     "gear": int(np.clip(round(model_out[3]), 0, 6)),
                 }
 
-                # Choose action
                 speed = float(S.get("speedX", 0))
-                if human.human_active:
+                if human.human_active():
                     action = human.update(speed)
                     # keep gear in sync so W/S works in model mode too
                     model_action["gear"] = human.gear
-                    mode = "H"
                     human_steps += 1
+
+                    # Save only when the human is driving to avoid reinforcing model behaviour
+                    csv_buffer.append(make_csv_row(S, action))
                 else:
                     # keep human gear slider in sync with model gear
                     human.gear = model_action["gear"]
                     action = model_action
-                    mode = "M"
 
                 client.R.d["steer"] = action["steer"]
                 client.R.d["accel"] = action["accel"]
@@ -206,7 +179,6 @@ def main():
                 client.R.d["gear"] = action["gear"]
                 client.respond_to_server()
 
-                csv_buffer.append(make_csv_row(S, action, mode))
                 step += 1
 
                 if step % 500 == 0:

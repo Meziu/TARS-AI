@@ -7,7 +7,13 @@ import numpy as np
 import snakeoil3_jm2 as snakeoil3
 from minimap.coords_to_img import draw_trajectory
 from pynput.keyboard import Key, Listener
-from train_data import SECTORS, is_in_selection, parse_selection, print_sectors
+from train_data import (
+    CSV_HEADER,
+    SECTORS,
+    is_in_selection,
+    parse_selection,
+    print_sectors,
+)
 
 centerline = np.load("minimap/centerline.npy")
 
@@ -196,13 +202,7 @@ def run_session(controller):
     prev_sector_time = 0.0
 
     with open(csv_path, "w") as csv_file:
-        csv_file.write(
-            "time,steer,accel,brake,gear,speedX,speedY,speedZ,frontLeftSpin,frontRightSpin,rearLeftSpin,rearRightSpin,trackPos,distFromStart,angle,rpm,damage,"
-            + ",".join(f"track_{i}" for i in range(19))
-            + ","
-            + ",".join(f"focus_{i}" for i in range(5))
-            + "\n"
-        )
+        csv_file.write(CSV_HEADER)
 
         sector = -1
         while True:
