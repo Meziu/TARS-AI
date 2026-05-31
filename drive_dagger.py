@@ -7,10 +7,9 @@ import numpy as np
 import snakeoil3_jm2 as snakeoil3
 import torch
 from drive_bc import build_feature
-from drive_manual import filter_csv_by_sectors
 from neural_policy import DEVICE, NUM_SECTORS, ActorMLP
 from pynput.keyboard import Key, Listener
-from train_data import CSV_HEADER
+from train_data import CSV_HEADER, filter_csv_by_sectors
 
 
 class TakeoverController:

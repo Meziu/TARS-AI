@@ -1,5 +1,4 @@
 import os
-import shutil
 import time
 from datetime import datetime
 
@@ -7,13 +6,7 @@ import numpy as np
 import snakeoil3_jm2 as snakeoil3
 from minimap.coords_to_img import draw_trajectory
 from pynput.keyboard import Key, Listener
-from train_data import (
-    CSV_HEADER,
-    SECTORS,
-    is_in_selection,
-    parse_selection,
-    print_sectors,
-)
+from train_data import CSV_HEADER, SECTORS, filter_csv_by_sectors
 
 centerline = np.load("minimap/centerline.npy")
 
@@ -35,9 +28,6 @@ class ArcadeController:
         )
         self.listener.start()
 
-    # ---------------------------------
-    # KEYBOARD INPUT
-    # ---------------------------------
     def press(self, key):
         if key in self.keys:
             return
@@ -56,9 +46,6 @@ class ArcadeController:
     def release(self, key):
         self.keys.discard(key)
 
-    # ---------------------------------
-    # MAIN CONTROL UPDATE
-    # ---------------------------------
     def update(self, sensors):
         speed = float(sensors.get("speedX", 0.0))
         angle = float(sensors.get("angle", 0.0))
@@ -66,21 +53,12 @@ class ArcadeController:
         # clamp weird torcs values
         angle = max(-1.0, min(1.0, angle))
 
-        # ----------------------------
-        # THROTTLE
-        # ----------------------------
         target_accel = 1.0 if Key.up in self.keys else 0.0
         self.state["accel"] += (target_accel - self.state["accel"]) * 0.25
 
-        # ----------------------------
-        # BRAKE
-        # ----------------------------
         target_brake = 1.0 if Key.down in self.keys else 0.0
         self.state["brake"] += (target_brake - self.state["brake"]) * 0.35
 
-        # ----------------------------
-        # MANUAL STEERING INPUT
-        # ----------------------------
         steer_input = 0.0
 
         if Key.left in self.keys:
@@ -93,10 +71,7 @@ class ArcadeController:
         max_steer = max(0.25, 1.0 - speed / 220.0)
         steer_input *= max_steer
 
-        # ----------------------------
-        # AUTO STABILITY ONLY WHEN
-        # PLAYER IS NOT STEERING
-        # ----------------------------
+        # auto stability when not steering
         if abs(steer_input) < 0.05:
             if abs(angle) > 0.02:
                 steer_target = -angle * 0.12
@@ -105,10 +80,6 @@ class ArcadeController:
         else:
             steer_target = steer_input
 
-        # ----------------------------
-        # RATE LIMITER
-        # prevents -1 <-> +0.4 oscillation
-        # ----------------------------
         current = self.state["steer"]
         delta = steer_target - current
 
@@ -129,44 +100,6 @@ class ArcadeController:
         self.state["steer"] = max(-1.0, min(1.0, current))
         self.state["accel"] = max(0.0, min(1.0, self.state["accel"]))
         self.state["brake"] = max(0.0, min(1.0, self.state["brake"]))
-
-
-def filter_csv_by_sectors(csv_path: str, session_dir: str) -> None:
-    print_sectors()
-    print("Filter recorded data by sector.")
-    print("  Eg: 1        → only sector 1")
-    print("      2-5      → from 2 to 5")
-    print("      1,3,7-9  → combine")
-    print("      *        → all")
-    print("      n / 0    → eliminate session")
-
-    raw = input("Select sectors: ").strip().lower()
-
-    if raw in ("n", "0"):
-        shutil.rmtree(session_dir)
-        print(f"  ✗ Session eliminated: {session_dir}\n")
-        return
-
-    sel = parse_selection(raw)
-    print_sectors(sel) if len(sel) else print("  — No sector, CSV deleted.\n")
-
-    with open(csv_path, "r") as f:
-        lines = f.readlines()
-
-    header = lines[0]
-    cols = header.strip().split(",")
-    dist_idx = cols.index("distFromStart")
-
-    kept = [
-        line
-        for line in lines[1:]
-        if len(sel) and is_in_selection(float(line.split(",")[dist_idx]), sel)
-    ]
-
-    with open(csv_path, "w") as f:
-        f.writelines([header] + kept)
-
-    print(f"  ✓ CSV filtered: {len(kept)}/{len(lines) - 1} rows kept.\n")
 
 
 def main():

@@ -43,26 +43,8 @@ CONFIG = dict(
 NUM_SECTORS = int(TRACK_LENGTH_M / CONFIG["sector_size_m"]) + 1  # 723
 
 
-# ---------------------------------------------------------------------------
 # Model
-# ---------------------------------------------------------------------------
 class ActorMLP(nn.Module):
-    """
-    Behavioural-cloning actor for TORCS — Corkscrew specialist.
-
-    Inputs
-    ------
-    x          : (B, N_IN)   scaled telemetry features
-    sector_id  : (B,)        int64 — floor(distFromStart / SECTOR_SIZE_M)
-
-    Outputs
-    -------
-    steer       : Tanh    → [-1, 1]
-    accel       : Sigmoid → [0, 1]
-    brake       : Weighted BCE
-    gear_logits : (B, N_GEAR_CLASSES)  — argmax at inference
-    """
-
     def __init__(self, n_in: int = N_IN, hidden: int = int(CONFIG["hidden"])):
         super().__init__()
 
@@ -72,7 +54,7 @@ class ActorMLP(nn.Module):
         # Sector embedding
         self.track_embedding = nn.Embedding(NUM_SECTORS, embed_dim)
 
-        # Backbone takes telemetry + embedding concatenated
+        # Backbone takes telemetry and embedding
         backbone_in = n_in + embed_dim
         self.backbone = nn.Sequential(
             nn.Linear(backbone_in, hidden),
@@ -94,17 +76,6 @@ class ActorMLP(nn.Module):
         self.head_gear = nn.Linear(hidden // 2, N_GEAR_CLASSES)
 
     def forward(self, x: torch.Tensor, sector_id: torch.Tensor):
-        """
-        Parameters
-        ----------
-        x         : (B, N_IN)  float32
-        sector_id : (B,)       int64
-
-        Returns
-        -------
-        steer, accel, brake : (B, 1)
-        gear_logits         : (B, N_GEAR_CLASSES)
-        """
         emb = self.track_embedding(sector_id)  # (B, EMBED_DIM)
         h = self.backbone(torch.cat([x, emb], dim=1))
         return (
@@ -128,9 +99,6 @@ class ActorMLP(nn.Module):
         return out.cpu().numpy()
 
 
-# ---------------------------------------------------------------------------
-# Loss
-# ---------------------------------------------------------------------------
 def compute_loss(
     steer_pred,
     accel_pred,
@@ -164,17 +132,7 @@ def compute_loss(
     }
 
 
-# ---------------------------------------------------------------------------
-# Data loading
-# ---------------------------------------------------------------------------
 def load_data(sessions_dir: str = "sessions", turn_sessions_ratio: float = 0.0):
-    """
-    Load all manual_log.csv files.
-
-    Returns
-    -------
-    X_raw, y_continuous, y_gear, sector_ids, session_ids
-    """
     session_files = sorted(glob.glob(f"{sessions_dir}/*/manual_log.csv"))
     if not session_files:
         raise FileNotFoundError(f"No CSVs found under '{sessions_dir}/'")
@@ -194,9 +152,6 @@ def load_data(sessions_dir: str = "sessions", turn_sessions_ratio: float = 0.0):
         if len(df) < CONFIG["min_rows_full_lap"]:
             print(f"Cut session with {len(df)} rows, too short.")
             continue
-
-        if "dagger" in f:
-            df = df[df["mode"] == "H"]
 
         df = df[df["speedX"].abs() > CONFIG["min_speed_x"]]
         df = df[df["damage"] < CONFIG["max_damage"]]
@@ -242,9 +197,6 @@ def load_data(sessions_dir: str = "sessions", turn_sessions_ratio: float = 0.0):
     return X_raw, y_cont, y_gear, sector_ids, session_ids
 
 
-# ---------------------------------------------------------------------------
-# Early training stopping
-# ---------------------------------------------------------------------------
 class EarlyStopping:
     def __init__(self, patience: int, min_delta: float):
         self.patience = patience
@@ -265,9 +217,6 @@ class EarlyStopping:
             return False
 
 
-# ---------------------------------------------------------------------------
-# Training
-# ---------------------------------------------------------------------------
 def pretrain_bc(
     sessions_dir: str = "sessions",
     epochs: int = EPOCHS,
@@ -342,7 +291,7 @@ def pretrain_bc(
         val_ds, batch_size=int(CONFIG["batch_size"]), shuffle=False
     )
 
-    # ── Model ────────────────────────────────────────────────────────────────
+    # Model
     model = ActorMLP(n_in=N_IN).to(DEVICE)
     opt = torch.optim.Adam(
         model.parameters(), lr=lr, weight_decay=CONFIG["weight_decay"]

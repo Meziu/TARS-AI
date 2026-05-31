@@ -48,7 +48,7 @@ def main():
         while client is None:
             try:
                 client = snakeoil3.Client(p=3001, vision=True)
-            except:
+            except Exception:
                 time.sleep(2)
         print("Connected — pure BC driving")
         step = 0

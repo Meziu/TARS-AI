@@ -1,3 +1,5 @@
+import shutil
+
 import numpy as np
 
 MODEL_PATH = "knn_driver.pkl"
@@ -131,3 +133,41 @@ def is_in_turn(value_m: float) -> bool:
     ids = np.array([2, 4, 6, 8, 10, 12, 14, 16, 18])
 
     return is_in_selection(value_m, ids)
+
+
+def filter_csv_by_sectors(csv_path: str, session_dir: str) -> None:
+    print_sectors()
+    print("Filter recorded data by sector.")
+    print("  Eg: 1        → only sector 1")
+    print("      2-5      → from 2 to 5")
+    print("      1,3,7-9  → combine")
+    print("      *        → all")
+    print("      n / 0    → eliminate session")
+
+    raw = input("Select sectors: ").strip().lower()
+
+    if raw in ("n", "0"):
+        shutil.rmtree(session_dir)
+        print(f"  ✗ Session eliminated: {session_dir}\n")
+        return
+
+    sel = parse_selection(raw)
+    print_sectors(sel) if len(sel) else print("  — No sector, CSV deleted.\n")
+
+    with open(csv_path, "r") as f:
+        lines = f.readlines()
+
+    header = lines[0]
+    cols = header.strip().split(",")
+    dist_idx = cols.index("distFromStart")
+
+    kept = [
+        line
+        for line in lines[1:]
+        if len(sel) and is_in_selection(float(line.split(",")[dist_idx]), sel)
+    ]
+
+    with open(csv_path, "w") as f:
+        f.writelines([header] + kept)
+
+    print(f"  ✓ CSV filtered: {len(kept)}/{len(lines) - 1} rows kept.\n")
